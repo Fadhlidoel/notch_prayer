@@ -1,0 +1,6 @@
+repos:
+    primary: "."
+    additional:
+        - "C:\\Users\\fadhl\\.beads-planning"
+export:
+    auto: true

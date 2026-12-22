@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "notch_prayer",
+  "project_id": "909fbfc5-3320-4df9-af1c-a283e38161f5"
+}
