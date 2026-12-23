@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/src/assets/icon.svg" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Notch Prayer</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body>
+    <main
+      id="notch-root"
+      class="notch-root"
+      data-mode="collapsed"
+      data-hover="false"
+      data-approaching="false"
+    >
+      <div class="notch-shell">
+        <button
+          id="notch-pill"
+          class="notch-pill"
+          type="button"
+          aria-label="Buka jadwal salat Notch Prayer"
+          aria-expanded="false"
+          aria-controls="notch-panel"
+        >
+          <span class="notch-pill-line" aria-hidden="true"></span>
+        </button>
+
+        <section
+          id="notch-panel"
+          class="notch-panel"
+          aria-live="polite"
+          aria-hidden="true"
+          inert
+        >
+          <!-- Expanded View: countdown & 5 daily prayers -->
+          <div id="view-expanded" class="notch-view">
+            <header class="notch-topbar">
+              <div class="notch-location">
+                <span id="icon-location" class="notch-icon-slot"></span>
+                <span id="location-label" class="notch-location-text">Jakarta · WIB</span>
+              </div>
+
+              <div class="notch-topbar-actions">
+                <button
+                  id="btn-sound-toggle"
+                  class="notch-icon-btn"
+                  type="button"
+                  aria-label="Matikan suara pengingat azan"
+                  aria-pressed="true"
+                  title="Suara pengingat"
+                ></button>
+                <button
+                  id="btn-collapse"
+                  class="notch-ghost-btn"
+                  type="button"
+                >
+                  Tutup
+                </button>
+              </div>
+            </header>
+
+            <div id="schedule-state" class="notch-state-msg" hidden>
+              <p id="schedule-state-text" class="notch-detail">Memuat jadwal salat...</p>
+              <button id="btn-retry-schedule" class="notch-btn" type="button" hidden>
+                Muat Ulang
+              </button>
+            </div>
+
+            <div id="schedule-content" class="notch-schedule-content">
+              <div class="notch-next-row">
+                <div class="notch-next-meta">
+                  <span id="next-prayer-name" class="notch-next-name">--</span>
+                  <span id="next-prayer-time" class="notch-next-time np-tabular">--:--</span>
+                </div>
+                <div class="notch-countdown-wrap">
+                  <span id="icon-clock" class="notch-icon-slot notch-accent-icon"></span>
+                  <span id="next-countdown" class="notch-countdown np-tabular">--:--:--</span>
+                </div>
+              </div>
+
+              <div class="np-progress" aria-hidden="true">
+                <div id="next-progress-fill" class="np-progress-fill" style="width: 0%"></div>
+              </div>
+
+              <ol id="prayer-list" class="notch-prayer-list" aria-label="Jadwal 5 waktu salat hari ini">
+                <li class="notch-prayer-item" data-prayer="subuh">
+                  <span class="notch-prayer-label">Subuh</span>
+                  <span class="notch-prayer-clock np-tabular">--:--</span>
+                </li>
+                <li class="notch-prayer-item" data-prayer="dzuhur">
+                  <span class="notch-prayer-label">Dzuhur</span>
+                  <span class="notch-prayer-clock np-tabular">--:--</span>
+                </li>
+                <li class="notch-prayer-item" data-prayer="ashar">
+                  <span class="notch-prayer-label">Ashar</span>
+                  <span class="notch-prayer-clock np-tabular">--:--</span>
+                </li>
+                <li class="notch-prayer-item" data-prayer="maghrib">
+                  <span class="notch-prayer-label">Maghrib</span>
+                  <span class="notch-prayer-clock np-tabular">--:--</span>
+                </li>
+                <li class="notch-prayer-item" data-prayer="isya">
+                  <span class="notch-prayer-label">Isya</span>
+                  <span class="notch-prayer-clock np-tabular">--:--</span>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- Azan / Pre-Azan Alert View -->
+          <div id="view-alert" class="notch-view notch-alert-view" hidden>
+            <header class="notch-topbar">
+              <div class="notch-alert-badge">
+                <span id="icon-alert-bell" class="notch-icon-slot notch-accent-icon"></span>
+                <span id="alert-kicker" class="notch-status">Waktu Azan</span>
+              </div>
+              <span id="alert-prayer-time" class="notch-alert-time np-tabular">--:--</span>
+            </header>
+
+            <div class="notch-alert-body">
+              <h1 id="alert-prayer-name" class="notch-alert-title">Maghrib</h1>
+              <p id="alert-message" class="notch-detail">
+                Telah masuk waktu salat Maghrib.
+              </p>
+            </div>
+
+            <div class="notch-actions">
+              <button
+                id="btn-alert-mute"
+                class="notch-btn"
+                type="button"
+              >
+                Bisukan
+              </button>
+              <button
+                id="btn-dismiss-alert"
+                class="notch-btn notch-btn-primary"
+                type="button"
+              >
+                <span id="icon-dismiss-check" class="notch-icon-slot"></span>
+                <span>Tutup</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Lightweight Location Settings View (opened from System Tray "Atur Lokasi") -->
+          <form id="view-settings" class="notch-view notch-settings-view" hidden>
+            <header class="notch-topbar">
+              <span class="notch-title">Atur Lokasi GPS</span>
+              <button id="btn-settings-cancel" class="notch-ghost-btn" type="button">
+                Batal
+              </button>
+            </header>
+
+            <div class="notch-form-grid">
+              <label class="notch-field notch-field-full">
+                <span class="notch-field-label">Kota / Daerah</span>
+                <input id="input-city" class="notch-input" type="text" maxlength="120" required />
+              </label>
+              <label class="notch-field">
+                <span class="notch-field-label">Latitude</span>
+                <input id="input-lat" class="notch-input np-tabular" type="number" step="0.0001" min="-90" max="90" required />
+              </label>
+              <label class="notch-field">
+                <span class="notch-field-label">Longitude</span>
+                <input id="input-lon" class="notch-input np-tabular" type="number" step="0.0001" min="-180" max="180" required />
+              </label>
+              <label class="notch-field">
+                <span class="notch-field-label">Pra-Azan (mnt)</span>
+                <input id="input-pre-azan" class="notch-input np-tabular" type="number" step="1" min="0" max="60" required />
+              </label>
+            </div>
+
+            <p id="settings-error" class="notch-form-error" hidden></p>
+
+            <div class="notch-actions">
+              <button id="btn-detect-gps" class="notch-btn" type="button">
+                Deteksi GPS
+              </button>
+              <button id="btn-settings-save" class="notch-btn notch-btn-primary" type="submit">
+                Simpan
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
