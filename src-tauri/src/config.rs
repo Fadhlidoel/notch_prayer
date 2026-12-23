@@ -13,6 +13,7 @@ pub const DEFAULT_LATITUDE: f64 = -6.2088;
 pub const DEFAULT_LONGITUDE: f64 = 106.8456;
 pub const DEFAULT_PRE_AZAN_MINUTES: u16 = 10;
 pub const DEFAULT_AZAN_SOUND_ENABLED: bool = true;
+pub const DEFAULT_AUTOSTART_ENABLED: bool = true;
 
 pub const MAX_CITY_NAME_LEN: usize = 120;
 pub const MAX_PRAYER_OFFSET_MINUTES: i64 = 60;
@@ -31,6 +32,8 @@ pub struct AppConfig {
     pub pre_azan_reminder_minutes: u16,
     #[serde(default = "default_azan_sound_enabled")]
     pub azan_sound_enabled: bool,
+    #[serde(default = "default_autostart_enabled")]
+    pub autostart_enabled: bool,
 }
 
 fn default_pre_azan_minutes() -> u16 {
@@ -39,6 +42,10 @@ fn default_pre_azan_minutes() -> u16 {
 
 fn default_azan_sound_enabled() -> bool {
     DEFAULT_AZAN_SOUND_ENABLED
+}
+
+fn default_autostart_enabled() -> bool {
+    DEFAULT_AUTOSTART_ENABLED
 }
 
 impl Default for AppConfig {
@@ -51,6 +58,7 @@ impl Default for AppConfig {
             prayer_offsets: PrayerAdjustments::default(),
             pre_azan_reminder_minutes: DEFAULT_PRE_AZAN_MINUTES,
             azan_sound_enabled: DEFAULT_AZAN_SOUND_ENABLED,
+            autostart_enabled: DEFAULT_AUTOSTART_ENABLED,
         }
     }
 }
@@ -267,11 +275,13 @@ mod tests {
             },
             pre_azan_reminder_minutes: 15,
             azan_sound_enabled: false,
+            autostart_enabled: false,
         };
 
         let saved = store.save(updated).expect("valid config must save");
         assert_eq!(saved.city_name, "Bandung");
         assert!(!saved.azan_sound_enabled);
+        assert!(!saved.autostart_enabled);
         assert_eq!(saved.pre_azan_reminder_minutes, 15);
 
         // Simulate restart by loading a fresh store from the same path.

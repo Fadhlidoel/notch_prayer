@@ -13,13 +13,14 @@ use crate::scheduler::{
     EVENT_PRAYER_REMINDER_TRIGGERED,
 };
 use crate::window::position_window_top_center;
-use crate::EVENT_CONFIG_UPDATED;
+use crate::{apply_autostart, EVENT_CONFIG_UPDATED};
 
 pub const TRAY_ID: &str = "notch-prayer-tray";
 pub const MENU_TOGGLE_NOTCH: &str = "tray_toggle_notch";
 pub const MENU_OPEN_SETTINGS: &str = "tray_open_settings";
 pub const MENU_TEST_AZAN: &str = "tray_test_azan";
 pub const MENU_TOGGLE_SOUND: &str = "tray_toggle_sound";
+pub const MENU_TOGGLE_AUTOSTART: &str = "tray_toggle_autostart";
 pub const MENU_QUIT: &str = "tray_quit";
 
 pub const EVENT_TRAY_OPEN_SETTINGS: &str = "tray:open-settings";
@@ -30,6 +31,7 @@ pub enum TrayAction {
     OpenSettings,
     TestAzan,
     ToggleSound,
+    ToggleAutostart,
     Quit,
 }
 
@@ -40,6 +42,7 @@ impl TrayAction {
             MENU_OPEN_SETTINGS => Some(Self::OpenSettings),
             MENU_TEST_AZAN => Some(Self::TestAzan),
             MENU_TOGGLE_SOUND => Some(Self::ToggleSound),
+            MENU_TOGGLE_AUTOSTART => Some(Self::ToggleAutostart),
             MENU_QUIT => Some(Self::Quit),
             _ => None,
         }
@@ -51,6 +54,14 @@ pub fn sound_menu_label(enabled: bool) -> &'static str {
         "Suara Azan: Aktif"
     } else {
         "Suara Azan: Mati"
+    }
+}
+
+pub fn autostart_menu_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Jalankan saat Startup: Aktif"
+    } else {
+        "Jalankan saat Startup: Mati"
     }
 }
 
@@ -188,7 +199,42 @@ fn handle_toggle_sound(app: &AppHandle, sound_item: &MenuItem<tauri::Wry>) {
     }
 }
 
-pub fn setup_system_tray(app: &AppHandle, initial_sound_enabled: bool) -> Result<(), String> {
+fn handle_toggle_autostart(app: &AppHandle, autostart_item: &MenuItem<tauri::Wry>) {
+    let Some(config_state) = app.try_state::<SharedConfigState>() else {
+        return;
+    };
+
+    let next_enabled = {
+        let Ok(guard) = config_state.lock() else {
+            return;
+        };
+        !guard.get().autostart_enabled
+    };
+
+    if apply_autostart(app, next_enabled).is_err() {
+        return;
+    }
+
+    let updated = {
+        let Ok(mut guard) = config_state.lock() else {
+            return;
+        };
+        let mut next = guard.get();
+        next.autostart_enabled = next_enabled;
+        guard.save(next).ok()
+    };
+
+    if let Some(saved) = updated {
+        let _ = autostart_item.set_text(autostart_menu_label(saved.autostart_enabled));
+        let _ = app.emit(EVENT_CONFIG_UPDATED, &saved);
+    }
+}
+
+pub fn setup_system_tray(
+    app: &AppHandle,
+    initial_sound_enabled: bool,
+    initial_autostart_enabled: bool,
+) -> Result<(), String> {
     let toggle_item = MenuItem::with_id(
         app,
         MENU_TOGGLE_NOTCH,
@@ -225,6 +271,15 @@ pub fn setup_system_tray(app: &AppHandle, initial_sound_enabled: bool) -> Result
     )
     .map_err(|e| e.to_string())?;
 
+    let autostart_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_AUTOSTART,
+        autostart_menu_label(initial_autostart_enabled),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
     let separator = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
 
     let quit_item =
@@ -237,6 +292,7 @@ pub fn setup_system_tray(app: &AppHandle, initial_sound_enabled: bool) -> Result
             &settings_item,
             &test_azan_item,
             &sound_item,
+            &autostart_item,
             &separator,
             &quit_item,
         ],
@@ -244,6 +300,7 @@ pub fn setup_system_tray(app: &AppHandle, initial_sound_enabled: bool) -> Result
     .map_err(|e| e.to_string())?;
 
     let sound_item_for_events = sound_item.clone();
+    let autostart_item_for_events = autostart_item.clone();
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Notch Prayer")
         .menu(&menu)
@@ -254,6 +311,9 @@ pub fn setup_system_tray(app: &AppHandle, initial_sound_enabled: bool) -> Result
                 Some(TrayAction::OpenSettings) => handle_open_settings(app),
                 Some(TrayAction::TestAzan) => handle_test_azan(app),
                 Some(TrayAction::ToggleSound) => handle_toggle_sound(app, &sound_item_for_events),
+                Some(TrayAction::ToggleAutostart) => {
+                    handle_toggle_autostart(app, &autostart_item_for_events)
+                }
                 Some(TrayAction::Quit) => app.exit(0),
                 None => {}
             }
@@ -300,6 +360,10 @@ mod tests {
             TrayAction::from_menu_id(MENU_TOGGLE_SOUND),
             Some(TrayAction::ToggleSound)
         );
+        assert_eq!(
+            TrayAction::from_menu_id(MENU_TOGGLE_AUTOSTART),
+            Some(TrayAction::ToggleAutostart)
+        );
         assert_eq!(TrayAction::from_menu_id(MENU_QUIT), Some(TrayAction::Quit));
         assert_eq!(TrayAction::from_menu_id("unknown"), None);
     }
@@ -308,6 +372,12 @@ mod tests {
     fn sound_menu_label_reflects_toggle_state() {
         assert_eq!(sound_menu_label(true), "Suara Azan: Aktif");
         assert_eq!(sound_menu_label(false), "Suara Azan: Mati");
+    }
+
+    #[test]
+    fn autostart_menu_label_reflects_toggle_state() {
+        assert_eq!(autostart_menu_label(true), "Jalankan saat Startup: Aktif");
+        assert_eq!(autostart_menu_label(false), "Jalankan saat Startup: Mati");
     }
 
     #[tokio::test]

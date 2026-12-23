@@ -10,6 +10,7 @@ export interface AppConfig {
   prayer_offsets: PrayerAdjustments;
   pre_azan_reminder_minutes: number;
   azan_sound_enabled: boolean;
+  autostart_enabled: boolean;
 }
 
 export const EVENT_CONFIG_UPDATED = "config:updated";

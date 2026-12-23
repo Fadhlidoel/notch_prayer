@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use click_through::{
     apply_click_through, spawn_hover_watcher, NotchInteractionState, NotchMode, NotchStateSnapshot,
@@ -34,6 +35,15 @@ use window::{
 
 pub const EVENT_PRAYER_SCHEDULE_UPDATED: &str = "prayer:schedule-updated";
 pub const EVENT_CONFIG_UPDATED: &str = "config:updated";
+
+pub(crate) fn apply_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable().map_err(|e| e.to_string())
+    } else {
+        manager.disable().map_err(|e| e.to_string())
+    }
+}
 
 #[tauri::command]
 fn get_window_diagnostics(window: tauri::WebviewWindow) -> Result<WindowDiagnostics, String> {
@@ -318,6 +328,10 @@ pub fn run() {
     let prayer_state: SharedPrayerState = Arc::new(Mutex::new(PrayerScheduleStore::new()));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_opener::init())
         .manage(notch_state.clone())
         .manage(prayer_state.clone())
@@ -328,9 +342,17 @@ pub fn run() {
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?
                 .join(CONFIG_FILE_NAME);
             let config_store = ConfigStore::load_or_init(config_path);
-            let initial_sound_enabled = config_store.get().azan_sound_enabled;
+            let initial_cfg = config_store.get();
+            let initial_sound_enabled = initial_cfg.azan_sound_enabled;
+            let initial_autostart_enabled = initial_cfg.autostart_enabled;
             let config_state: SharedConfigState = Arc::new(Mutex::new(config_store));
             app.manage(config_state.clone());
+
+            // Sync Windows autostart registry only in release builds so `tauri dev` does not register debug binaries.
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = apply_autostart(app.handle(), initial_autostart_enabled);
+            }
 
             let app_handle = app.handle().clone();
             let scheduler: SharedSchedulerState = Arc::new(PrayerScheduler::spawn(move |payload| {
@@ -338,7 +360,7 @@ pub fn run() {
             }));
             app.manage(scheduler.clone());
 
-            setup_system_tray(app.handle(), initial_sound_enabled)
+            setup_system_tray(app.handle(), initial_sound_enabled, initial_autostart_enabled)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
             // One-shot automatic GPS detection on startup (releases sensor immediately; 0% idle CPU).
