@@ -9,8 +9,8 @@ use crate::click_through::{
 use crate::config::SharedConfigState;
 use crate::prayer::SharedPrayerState;
 use crate::scheduler::{
-    PrayerName, ReminderEventPayload, ReminderKind, ScheduledTarget, SharedSchedulerState,
-    EVENT_PRAYER_REMINDER_TRIGGERED,
+    PrayerName, ReminderEventPayload, ReminderKind, ScheduledTarget, SchedulerSnapshot,
+    SharedSchedulerState, EVENT_PRAYER_REMINDER_TRIGGERED,
 };
 use crate::window::position_window_top_center;
 use crate::{apply_autostart, EVENT_CONFIG_UPDATED};
@@ -70,9 +70,10 @@ pub fn build_test_azan_payload(
     azan_sound_enabled: bool,
 ) -> ReminderEventPayload {
     let now = Utc::now();
-    let target = scheduler
-        .snapshot()
+    let current_snapshot = scheduler.snapshot();
+    let target = current_snapshot
         .next_target
+        .clone()
         .map(|mut t| {
             t.kind = ReminderKind::Azan;
             t
@@ -93,6 +94,7 @@ pub fn build_test_azan_payload(
         target,
         fired_at_unix: now.timestamp(),
         azan_sound_enabled,
+        next_snapshot: current_snapshot,
     }
 }
 
@@ -162,6 +164,10 @@ fn handle_test_azan(app: &AppHandle) {
             },
             fired_at_unix: now.timestamp(),
             azan_sound_enabled: sound_enabled,
+            next_snapshot: SchedulerSnapshot {
+                next_target: None,
+                seconds_until_trigger: None,
+            },
         }
     };
 

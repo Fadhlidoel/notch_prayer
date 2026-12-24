@@ -45,6 +45,8 @@ let schedulerSnapshot: SchedulerSnapshot = {
 };
 let activeAlert: ReminderEventPayload | null = null;
 let countdownTimerId: number | null = null;
+let renderedUpcomingKey: PrayerName | null = null;
+let renderedUpcomingUnix: number | null = null;
 
 function formatCountdown(totalSeconds: number): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
@@ -142,6 +144,8 @@ function renderExpandedSchedule(): void {
   }
 
   const nextPrayer = resolveUpcomingPrayer();
+  renderedUpcomingKey = nextPrayer.key;
+  renderedUpcomingUnix = nextPrayer.prayerUnix;
   if (nextNameEl) {
     nextNameEl.textContent = nextPrayer.label;
   }
@@ -173,7 +177,10 @@ function resolveUpcomingPrayer(): {
 } {
   const nowSec = Math.floor(Date.now() / 1000);
 
-  if (schedulerSnapshot.next_target) {
+  if (
+    schedulerSnapshot.next_target &&
+    schedulerSnapshot.next_target.prayer_time_unix > nowSec
+  ) {
     const t = schedulerSnapshot.next_target;
     const prevUnix = computePreviousPrayerUnix(t.prayer, t.prayer_time_unix);
     return {
@@ -235,6 +242,8 @@ function computePreviousPrayerUnix(
     if (prev < targetPrayerUnix) {
       return prev;
     }
+  } else if (activeSchedule.prayers.isya.unix_timestamp < targetPrayerUnix) {
+    return activeSchedule.prayers.isya.unix_timestamp;
   }
   return targetPrayerUnix - 6 * 3600;
 }
@@ -248,6 +257,13 @@ function updateCountdownDisplay(): void {
 
   const nowSec = Math.floor(Date.now() / 1000);
   const upcoming = resolveUpcomingPrayer();
+  if (
+    upcoming.key !== renderedUpcomingKey ||
+    upcoming.prayerUnix !== renderedUpcomingUnix
+  ) {
+    renderExpandedSchedule();
+    return;
+  }
   const remaining = Math.max(0, upcoming.prayerUnix - nowSec);
   countdownEl.textContent = formatCountdown(remaining);
 
@@ -348,6 +364,13 @@ function renderNotchState(snapshot: NotchStateSnapshot): void {
   if (snapshot.mode === "expanded" && !showSettings) {
     renderExpandedSchedule();
     startCountdownTimer();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !schedulerSnapshot.next_target ||
+      schedulerSnapshot.next_target.prayer_time_unix <= nowSec
+    ) {
+      void refreshSchedulerSnapshot();
+    }
   } else {
     stopCountdownTimer();
     if (isAlert) {
@@ -428,11 +451,24 @@ async function submitSettingsForm(event: SubmitEvent): Promise<void> {
   }
 }
 
+async function refreshSchedulerSnapshot(): Promise<void> {
+  try {
+    schedulerSnapshot = await getNextPrayerTarget();
+    applyApproachingState(computeIsApproaching(schedulerSnapshot));
+    if (currentMode === "expanded" && !isSettingsOpen) {
+      renderExpandedSchedule();
+    }
+  } catch {
+    // Fallback to activeSchedule in resolveUpcomingPrayer().
+  }
+}
+
 async function dismissAlertAndCollapse(): Promise<void> {
   stopAzanAudio();
   activeAlert = null;
   const next = await setNotchMode("collapsed");
   renderNotchState(next);
+  void refreshSchedulerSnapshot();
 }
 
 async function toggleAzanSound(): Promise<void> {
@@ -615,15 +651,21 @@ async function initNotchShell(): Promise<void> {
 
   await onInteractionChanged((snapshot) => {
     // If Alert was dismissed by cursor entering and leaving the notch, stop audio cleanly.
-    if (currentMode === "alert" && snapshot.mode === "collapsed") {
+    const dismissedAlert =
+      currentMode === "alert" && snapshot.mode === "collapsed";
+    if (dismissedAlert) {
       stopAzanAudio();
       activeAlert = null;
     }
     renderNotchState(snapshot);
+    if (dismissedAlert) {
+      void refreshSchedulerSnapshot();
+    }
   });
 
   await onPrayerScheduleUpdated((schedule) => {
     activeSchedule = schedule;
+    void refreshSchedulerSnapshot();
     if (currentMode === "expanded") {
       renderExpandedSchedule();
     }
@@ -635,6 +677,7 @@ async function initNotchShell(): Promise<void> {
     if (!cfg.azan_sound_enabled) {
       stopAzanAudio();
     }
+    void refreshSchedulerSnapshot();
   });
 
   await onSchedulerRecalculated((summary) => {
@@ -647,7 +690,11 @@ async function initNotchShell(): Promise<void> {
 
   await onPrayerReminderTriggered((payload) => {
     activeAlert = payload;
-    applyApproachingState(payload.target.kind === "pre_azan");
+    schedulerSnapshot = payload.next_snapshot;
+    applyApproachingState(
+      payload.target.kind === "pre_azan" ||
+        computeIsApproaching(schedulerSnapshot),
+    );
 
     const soundAllowed =
       payload.azan_sound_enabled && (appConfig?.azan_sound_enabled ?? true);

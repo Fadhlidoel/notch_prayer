@@ -7,8 +7,8 @@ use tokio::sync::Notify;
 
 use crate::config::{AppConfig, SharedConfigState};
 use crate::prayer::{
-    calculate_validated_schedule, DailyPrayerSchedule, GpsFix, LocationSource, PrayerQueryRequest,
-    PrayerTimeEntry, SharedPrayerState,
+    calculate_validated_schedule, DailyPrayerSchedule, GpsFix, LocationSource, PrayerAdjustments,
+    PrayerQueryRequest, PrayerTimeEntry, SharedPrayerState,
 };
 use crate::system_events::SystemWakeEvent;
 
@@ -62,6 +62,7 @@ pub struct ReminderEventPayload {
     pub target: ScheduledTarget,
     pub fired_at_unix: i64,
     pub azan_sound_enabled: bool,
+    pub next_snapshot: SchedulerSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +228,7 @@ struct ArmedTimer {
 struct SchedulerInner {
     today: Option<DailyPrayerSchedule>,
     tomorrow: Option<DailyPrayerSchedule>,
+    prayer_offsets: PrayerAdjustments,
     pre_azan_minutes: u16,
     azan_sound_enabled: bool,
     armed: Option<ArmedTimer>,
@@ -305,6 +307,7 @@ impl PrayerScheduler {
             let mut guard = self.inner.lock().expect("scheduler lock poisoned");
             guard.today = Some(today.clone());
             guard.tomorrow = tomorrow;
+            guard.prayer_offsets = config.prayer_offsets;
             guard.pre_azan_minutes = config.pre_azan_reminder_minutes;
             guard.azan_sound_enabled = config.azan_sound_enabled;
 
@@ -486,75 +489,102 @@ async fn run_one_shot_loop<F>(
         tokio::select! {
             _ = &mut sleep => {
                 let fired_at_unix = Utc::now().timestamp();
+
+                // Advance to the next single one-shot target BEFORE emitting so
+                // `payload.next_snapshot` and `scheduler.snapshot()` are immediately up to date.
+                let next_snapshot = {
+                    let mut guard = match inner.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    if guard.shutdown {
+                        return;
+                    }
+                    if is_override {
+                        guard.armed = None;
+                        SchedulerSnapshot {
+                            next_target: None,
+                            seconds_until_trigger: None,
+                        }
+                    } else if let Some(today) = guard.today.clone() {
+                        let next_now = DateTime::<Utc>::from_timestamp(
+                            fired_at_unix.max(target.trigger_at_unix),
+                            0,
+                        )
+                        .unwrap_or_else(Utc::now);
+
+                        // If we crossed midnight (e.g. after Isya -> Subuh next day),
+                        // advance `today` -> `tomorrow` and compute the following day.
+                        let offset = FixedOffset::east_opt(today.utc_offset_minutes * 60)
+                            .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+                        let current_local_date = next_now
+                            .with_timezone(&offset)
+                            .date_naive()
+                            .format("%Y-%m-%d")
+                            .to_string();
+
+                        if today.date != current_local_date {
+                            let cfg = AppConfig {
+                                latitude: today.latitude,
+                                longitude: today.longitude,
+                                calculation_method: today.method,
+                                prayer_offsets: guard.prayer_offsets,
+                                pre_azan_reminder_minutes: guard.pre_azan_minutes,
+                                azan_sound_enabled: guard.azan_sound_enabled,
+                                ..AppConfig::default()
+                            };
+                            if let Some((new_today, new_tomorrow)) =
+                                compute_schedules_for_instant(next_now, &today, &cfg)
+                            {
+                                guard.today = Some(new_today);
+                                guard.tomorrow = Some(new_tomorrow);
+                            }
+                        }
+
+                        let active_today = guard.today.as_ref().unwrap_or(&today);
+                        let next_target = compute_next_target(
+                            next_now,
+                            active_today,
+                            guard.tomorrow.as_ref(),
+                            guard.pre_azan_minutes,
+                        );
+                        match next_target {
+                            Some(next) => {
+                                let secs = (next.trigger_at_unix - Utc::now().timestamp()).max(0);
+                                guard.armed = Some(ArmedTimer {
+                                    target: next.clone(),
+                                    delay: Duration::from_secs(secs as u64),
+                                    azan_sound_enabled: guard.azan_sound_enabled,
+                                    one_shot_override: false,
+                                });
+                                SchedulerSnapshot {
+                                    next_target: Some(next),
+                                    seconds_until_trigger: Some(secs),
+                                }
+                            }
+                            None => {
+                                guard.armed = None;
+                                SchedulerSnapshot {
+                                    next_target: None,
+                                    seconds_until_trigger: None,
+                                }
+                            }
+                        }
+                    } else {
+                        guard.armed = None;
+                        SchedulerSnapshot {
+                            next_target: None,
+                            seconds_until_trigger: None,
+                        }
+                    }
+                };
+
                 emitter(ReminderEventPayload {
                     target: target.clone(),
                     fired_at_unix,
                     azan_sound_enabled,
+                    next_snapshot,
                 });
-
-                // Advance to the next single one-shot target if not a standalone override.
-                let mut guard = match inner.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                if guard.shutdown {
-                    return;
-                }
-                if is_override {
-                    guard.armed = None;
-                } else if let Some(today) = guard.today.clone() {
-                    let next_now = DateTime::<Utc>::from_timestamp(
-                        fired_at_unix.max(target.trigger_at_unix),
-                        0,
-                    )
-                    .unwrap_or_else(Utc::now);
-
-                    // If we crossed midnight (e.g. after Isya -> Subuh next day),
-                    // advance `today` -> `tomorrow` and compute the following day.
-                    let offset = FixedOffset::east_opt(today.utc_offset_minutes * 60)
-                        .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-                    let current_local_date = next_now
-                        .with_timezone(&offset)
-                        .date_naive()
-                        .format("%Y-%m-%d")
-                        .to_string();
-
-                    if today.date != current_local_date {
-                        let cfg = AppConfig {
-                            latitude: today.latitude,
-                            longitude: today.longitude,
-                            calculation_method: today.method,
-                            pre_azan_reminder_minutes: guard.pre_azan_minutes,
-                            azan_sound_enabled: guard.azan_sound_enabled,
-                            ..AppConfig::default()
-                        };
-                        if let Some((new_today, new_tomorrow)) =
-                            compute_schedules_for_instant(next_now, &today, &cfg)
-                        {
-                            guard.today = Some(new_today);
-                            guard.tomorrow = Some(new_tomorrow);
-                        }
-                    }
-
-                    let active_today = guard.today.as_ref().unwrap_or(&today);
-                    let next_target = compute_next_target(
-                        next_now,
-                        active_today,
-                        guard.tomorrow.as_ref(),
-                        guard.pre_azan_minutes,
-                    );
-                    guard.armed = next_target.map(|next| {
-                        let secs = (next.trigger_at_unix - Utc::now().timestamp()).max(0);
-                        ArmedTimer {
-                            target: next,
-                            delay: Duration::from_secs(secs as u64),
-                            azan_sound_enabled: guard.azan_sound_enabled,
-                            one_shot_override: false,
-                        }
-                    });
-                } else {
-                    guard.armed = None;
-                }
             }
             _ = notify.notified() => {
                 // Woken early by reschedule or shutdown; loop re-reads the updated target.
@@ -810,5 +840,75 @@ mod tests {
         if let Some(parent) = temp_cfg_path.parent() {
             let _ = std::fs::remove_dir_all(parent);
         }
+    }
+
+    #[tokio::test]
+    async fn firing_isya_azan_advances_snapshot_to_next_day_subuh_before_emitting() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<ReminderEventPayload>();
+        let scheduler = PrayerScheduler::spawn_on_current_tokio(move |payload| {
+            let _ = tx.send(payload);
+        });
+
+        let offset = FixedOffset::east_opt(7 * 3600).unwrap();
+        let local_today = Utc::now().with_timezone(&offset).date_naive();
+        let local_tomorrow = local_today.succ_opt().unwrap();
+        let today = jakarta_schedule(&local_today.format("%Y-%m-%d").to_string());
+        let tomorrow = jakarta_schedule(&local_tomorrow.format("%Y-%m-%d").to_string());
+
+        let isya_target = ScheduledTarget {
+            prayer: PrayerName::Isya,
+            prayer_label: "Isya".to_string(),
+            kind: ReminderKind::Azan,
+            trigger_at_unix: today.prayers.isya.unix_timestamp,
+            trigger_at_rfc3339: today.prayers.isya.rfc3339.clone(),
+            prayer_time_local: today.prayers.isya.local_time.clone(),
+            prayer_time_rfc3339: today.prayers.isya.rfc3339.clone(),
+            prayer_time_unix: today.prayers.isya.unix_timestamp,
+            pre_azan_minutes: 10,
+        };
+
+        {
+            let mut guard = scheduler.inner.lock().unwrap();
+            guard.today = Some(today);
+            guard.tomorrow = Some(tomorrow.clone());
+            guard.pre_azan_minutes = 10;
+            guard.azan_sound_enabled = true;
+            guard.armed = Some(ArmedTimer {
+                target: isya_target,
+                delay: Duration::from_millis(50),
+                azan_sound_enabled: true,
+                one_shot_override: false,
+            });
+        }
+        scheduler.notify.notify_one();
+
+        let payload = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("Isya azan timer must fire promptly")
+            .expect("payload expected");
+
+        assert_eq!(payload.target.prayer, PrayerName::Isya);
+        assert_eq!(payload.target.kind, ReminderKind::Azan);
+
+        let next_from_payload = payload
+            .next_snapshot
+            .next_target
+            .expect("payload.next_snapshot must already point to tomorrow Subuh");
+        assert_eq!(next_from_payload.prayer, PrayerName::Subuh);
+        assert_eq!(next_from_payload.kind, ReminderKind::PreAzan);
+        assert_eq!(
+            next_from_payload.prayer_time_unix,
+            tomorrow.prayers.subuh.unix_timestamp
+        );
+
+        let live_snapshot = scheduler.snapshot();
+        assert_eq!(
+            live_snapshot.next_target.as_ref().map(|t| t.prayer),
+            Some(PrayerName::Subuh)
+        );
+        assert!(
+            live_snapshot.seconds_until_trigger.unwrap_or(0) > 0,
+            "countdown to tomorrow Subuh must be strictly positive"
+        );
     }
 }

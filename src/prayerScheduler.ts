@@ -21,6 +21,7 @@ export interface ReminderEventPayload {
   target: ScheduledTarget;
   fired_at_unix: number;
   azan_sound_enabled: boolean;
+  next_snapshot: SchedulerSnapshot;
 }
 
 export interface SchedulerSnapshot {
